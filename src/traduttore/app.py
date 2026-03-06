@@ -14,9 +14,7 @@ from AppKit import (
 from traduttore.config import load as load_config, save as save_config
 from traduttore.core.model_manager import ModelManager, SUPPORTED_MODELS
 from traduttore.core.translator import Translator
-from traduttore.core.text_handler import (
-    get_selected_text, paste_text, is_focused_element_editable,
-)
+from traduttore.core.text_handler import get_selected_text
 from traduttore.core.language_detector import detect_language
 from traduttore.core.hotkey import GlobalHotkeyManager
 from traduttore.ui.menu_bar import MenuBarController
@@ -100,9 +98,9 @@ class AppDelegate(NSObject):
 
     @objc.python_method
     def _translation_flow(self) -> None:
-        """Background thread: capture → translate → paste/popup."""
+        """Background thread: capture → translate → popup."""
         # Step 1: capture selected text (blocks up to 0.5 s)
-        selected, old_clipboard = get_selected_text()
+        selected = get_selected_text()
         if not selected or not selected.strip() or self._cancelled:
             if not self._cancelled:
                 NSOperationQueue.mainQueue().addOperationWithBlock_(
@@ -151,12 +149,9 @@ class AppDelegate(NSObject):
 
         # Step 6: apply result
         if result and result.strip():
-            if is_focused_element_editable():
-                paste_text(result, old_clipboard)
-            else:
-                translation = result  # capture for closure
-                NSOperationQueue.mainQueue().addOperationWithBlock_(
-                    lambda: self._translation_popup.show(translation))
+            translation = result  # capture for closure
+            NSOperationQueue.mainQueue().addOperationWithBlock_(
+                lambda: self._translation_popup.show(translation))
 
         NSOperationQueue.mainQueue().addOperationWithBlock_(
             self._cleanup_after_translation)

@@ -1,8 +1,7 @@
 """
 TranslationPopup — floating panel showing a translation result.
 
-Appears when the target app's focused element is not editable (so paste
-is not possible).  The user can copy the text manually.
+The user can read the result, copy it manually, or dismiss the popup.
 """
 
 from __future__ import annotations
@@ -85,15 +84,23 @@ class TranslationPopup(NSObject):
         self._text_view = text_view
         cv.addSubview_(scroll)
 
-        # Copy button
+        # Action buttons
         copy_btn = NSButton.alloc().initWithFrame_(
-            NSMakeRect(_W - _MARGIN - 80, 10, 80, 28))
+            NSMakeRect(_W - _MARGIN - 168, 10, 80, 28))
         copy_btn.setTitle_("Copia")
         copy_btn.setBezelStyle_(NSBezelStyleRounded)
         copy_btn.setKeyEquivalent_("\r")
         copy_btn.setTarget_(self)
         copy_btn.setAction_("onCopy:")
         cv.addSubview_(copy_btn)
+
+        close_btn = NSButton.alloc().initWithFrame_(
+            NSMakeRect(_W - _MARGIN - 80, 10, 80, 28))
+        close_btn.setTitle_("Chiudi")
+        close_btn.setBezelStyle_(NSBezelStyleRounded)
+        close_btn.setTarget_(self)
+        close_btn.setAction_("onClose:")
+        cv.addSubview_(close_btn)
 
         return panel
 
@@ -103,4 +110,7 @@ class TranslationPopup(NSObject):
         pb = NSPasteboard.generalPasteboard()
         pb.clearContents()
         pb.setString_forType_(text, NSPasteboardTypeString)
+        self.hide()
+
+    def onClose_(self, sender) -> None:
         self.hide()

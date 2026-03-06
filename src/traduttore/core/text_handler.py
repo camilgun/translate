@@ -1,8 +1,6 @@
 """
 System-level text operations:
   - get_selected_text(): read selected text from the focused app
-  - paste_text(): set clipboard then simulate Cmd+V
-  - is_focused_element_editable(): check via Accessibility API
 """
 
 from __future__ import annotations
@@ -11,7 +9,6 @@ import time
 
 # Virtual key codes (macOS HID)
 _C_KEYCODE = 8   # 'C'
-_V_KEYCODE = 9   # 'V'
 
 
 def _get_focused_ui_element():
@@ -55,7 +52,7 @@ def _post_cmd_key(key_code: int) -> None:
         pass
 
 
-def get_selected_text() -> tuple[str | None, str | None]:
+def get_selected_text() -> str | None:
     """
     Capture currently selected text from the focused app.
 
@@ -63,12 +60,11 @@ def get_selected_text() -> tuple[str | None, str | None]:
       1. Accessibility-selected text from the focused element
       2. Cmd+C clipboard capture fallback
 
-    Returns (selected_text, original_clipboard).
-    selected_text is None if nothing was selected or clipboard didn't change.
+    Returns the selected text or None if nothing was selected.
     """
     selected = _get_selected_text_via_accessibility()
     if selected:
-        return selected, None
+        return selected
 
     return _get_selected_text_via_clipboard_copy()
 
@@ -104,8 +100,25 @@ def _get_selected_text_via_accessibility() -> str | None:
     return None
 
 
-def _get_selected_text_via_clipboard_copy() -> tuple[str | None, str | None]:
-    """Fallback capture using synthetic Cmd+C and clipboard polling."""
+def _restore_clipboard_text(original_text: str | None) -> None:
+    try:
+        from AppKit import NSPasteboard, NSPasteboardTypeString
+
+        pb = NSPasteboard.generalPasteboard()
+        pb.clearContents()
+        if original_text:
+            pb.setString_forType_(original_text, NSPasteboardTypeString)
+    except Exception:
+        pass
+
+
+def _get_selected_text_via_clipboard_copy() -> str | None:
+    """
+    Fallback capture using synthetic Cmd+C and clipboard polling.
+
+    The clipboard is restored immediately after the temporary capture so the
+    hotkey does not leave copied text behind.
+    """
     try:
         from AppKit import NSPasteboard, NSPasteboardTypeString
         pb = NSPasteboard.generalPasteboard()
@@ -122,57 +135,10 @@ def _get_selected_text_via_clipboard_copy() -> tuple[str | None, str | None]:
                 break
 
         if pb.changeCount() == old_count:
-            return None, old_content  # nothing was copied
+            return None
 
         new_content = pb.stringForType_(NSPasteboardTypeString) or ""
-        return (new_content if new_content.strip() else None), old_content
+        _restore_clipboard_text(old_content)
+        return new_content if new_content.strip() else None
     except Exception:
-        return None, None
-
-
-def paste_text(text: str, restore_clipboard: str | None = None) -> None:
-    """
-    Place text in the clipboard and simulate Cmd+V to paste it into the
-    currently focused app.  Optionally restores the clipboard afterward.
-    """
-    try:
-        from AppKit import NSPasteboard, NSPasteboardTypeString
-        pb = NSPasteboard.generalPasteboard()
-        pb.clearContents()
-        pb.setString_forType_(text, NSPasteboardTypeString)
-
-        time.sleep(0.05)
-        _post_cmd_key(_V_KEYCODE)
-        time.sleep(0.15)
-
-        # Restore original clipboard so the user's prior content is preserved
-        if restore_clipboard is not None:
-            pb.clearContents()
-            if restore_clipboard:
-                pb.setString_forType_(restore_clipboard, NSPasteboardTypeString)
-    except Exception:
-        pass
-
-
-def is_focused_element_editable() -> bool:
-    """
-    Use the Accessibility API to check whether the currently focused UI element
-    accepts text input.  Returns False on any error (safe default → show popup).
-    """
-    focused = _get_focused_ui_element()
-    if focused is None:
-        return False
-
-    editable = _ax_attribute(focused, "AXEditable")
-    if editable is not None:
-        return bool(editable)
-
-    role = _ax_attribute(focused, "AXRole")
-    if role:
-        editable_roles = {
-            "AXTextField", "AXTextArea", "AXSearchField",
-            "AXComboBox", "AXIncrementor",
-        }
-        return str(role) in editable_roles
-
-    return False
+        return None
