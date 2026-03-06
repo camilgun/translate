@@ -1,6 +1,6 @@
 """
 System-level text operations:
-  - get_selected_text(): simulate Cmd+C to capture selected text from any app
+  - get_selected_text(): read selected text from the focused app
   - paste_text(): set clipboard then simulate Cmd+V
   - is_focused_element_editable(): check via Accessibility API
 """
@@ -12,6 +12,30 @@ import time
 # Virtual key codes (macOS HID)
 _C_KEYCODE = 8   # 'C'
 _V_KEYCODE = 9   # 'V'
+
+
+def _get_focused_ui_element():
+    try:
+        import ApplicationServices as AS
+        system = AS.AXUIElementCreateSystemWide()
+        err, focused = AS.AXUIElementCopyAttributeValue(
+            system, "AXFocusedUIElement", None)
+        if err or focused is None:
+            return None
+        return focused
+    except Exception:
+        return None
+
+
+def _ax_attribute(element, attribute: str):
+    try:
+        import ApplicationServices as AS
+        err, value = AS.AXUIElementCopyAttributeValue(element, attribute, None)
+        if err:
+            return None
+        return value
+    except Exception:
+        return None
 
 
 def _post_cmd_key(key_code: int) -> None:
@@ -33,11 +57,55 @@ def _post_cmd_key(key_code: int) -> None:
 
 def get_selected_text() -> tuple[str | None, str | None]:
     """
-    Capture currently selected text from any app via Cmd+C simulation.
+    Capture currently selected text from the focused app.
+
+    Strategy chain:
+      1. Accessibility-selected text from the focused element
+      2. Cmd+C clipboard capture fallback
 
     Returns (selected_text, original_clipboard).
     selected_text is None if nothing was selected or clipboard didn't change.
     """
+    selected = _get_selected_text_via_accessibility()
+    if selected:
+        return selected, None
+
+    return _get_selected_text_via_clipboard_copy()
+
+
+def _get_selected_text_via_accessibility() -> str | None:
+    """
+    Read selected text directly from the focused accessibility element.
+    This is more reliable than the clipboard-copy trick in custom text views.
+    """
+    focused = _get_focused_ui_element()
+    if focused is None:
+        return None
+
+    selected = _ax_attribute(focused, "AXSelectedText")
+    if isinstance(selected, str) and selected.strip():
+        return selected
+
+    value = _ax_attribute(focused, "AXValue")
+    selected_range = _ax_attribute(focused, "AXSelectedTextRange")
+
+    # Some controls expose the full value plus a selected range instead of
+    # AXSelectedText. Extract the slice when the range shape is available.
+    if isinstance(value, str) and value and selected_range is not None:
+        try:
+            location = int(selected_range.location)
+            length = int(selected_range.length)
+            if length > 0:
+                snippet = value[location:location + length]
+                return snippet if snippet.strip() else None
+        except Exception:
+            pass
+
+    return None
+
+
+def _get_selected_text_via_clipboard_copy() -> tuple[str | None, str | None]:
+    """Fallback capture using synthetic Cmd+C and clipboard polling."""
     try:
         from AppKit import NSPasteboard, NSPasteboardTypeString
         pb = NSPasteboard.generalPasteboard()
@@ -91,31 +159,20 @@ def is_focused_element_editable() -> bool:
     Use the Accessibility API to check whether the currently focused UI element
     accepts text input.  Returns False on any error (safe default → show popup).
     """
-    try:
-        import ApplicationServices as AS
-        system = AS.AXUIElementCreateSystemWide()
-
-        err, focused = AS.AXUIElementCopyAttributeValue(
-            system, "AXFocusedUIElement", None)
-        if err or focused is None:
-            return False
-
-        # Check AXEditable attribute
-        err2, editable = AS.AXUIElementCopyAttributeValue(
-            focused, "AXEditable", None)
-        if not err2 and editable is not None:
-            return bool(editable)
-
-        # Fallback: check role
-        err3, role = AS.AXUIElementCopyAttributeValue(
-            focused, "AXRole", None)
-        if not err3 and role:
-            editable_roles = {
-                "AXTextField", "AXTextArea", "AXSearchField",
-                "AXComboBox", "AXIncrementor",
-            }
-            return str(role) in editable_roles
-
+    focused = _get_focused_ui_element()
+    if focused is None:
         return False
-    except Exception:
-        return False
+
+    editable = _ax_attribute(focused, "AXEditable")
+    if editable is not None:
+        return bool(editable)
+
+    role = _ax_attribute(focused, "AXRole")
+    if role:
+        editable_roles = {
+            "AXTextField", "AXTextArea", "AXSearchField",
+            "AXComboBox", "AXIncrementor",
+        }
+        return str(role) in editable_roles
+
+    return False

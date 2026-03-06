@@ -14,9 +14,10 @@ from AppKit import (
     NSFont, NSColor, NSMakeRect, NSBox,
     NSPopoverBehaviorTransient, NSBezelStyleRounded,
     NSStatusBar, NSVariableStatusItemLength,
-    NSEventMaskKeyDown,
+    NSPanel, NSBackingStoreBuffered, NSWindowStyleMaskTitled,
+    NSWindowStyleMaskClosable, NSFloatingWindowLevel, NSScreen,
 )
-from Foundation import NSMakeSize, NSOperationQueue
+from Foundation import NSMakeSize
 
 from traduttore.config import AppConfig, save as save_config
 from traduttore.core.shortcut_utils import shortcut_to_symbols, event_to_shortcut_str
@@ -45,6 +46,23 @@ def _model_display_name(model_name: str) -> str:
     return model_name
 
 
+class ShortcutRecorderView(NSView):
+    @objc.python_method
+    def setup_owner(self, owner) -> None:
+        self._owner = owner
+
+    def acceptsFirstResponder(self) -> bool:
+        return True
+
+    def becomeFirstResponder(self) -> bool:
+        return True
+
+    def keyDown_(self, event) -> None:
+        shortcut_str = event_to_shortcut_str(event)
+        if shortcut_str:
+            self._owner._finish_shortcut_recording(shortcut_str)
+
+
 class MenuBarController(NSObject):
     """
     Manages the NSStatusItem and its settings popover.
@@ -64,8 +82,9 @@ class MenuBarController(NSObject):
         self._on_config_changed = on_config_changed
         self._popover = None
         self._recording = False
-        self._monitor = None
-        self._global_monitor = None
+        self._closing_for_shortcut_recorder = False
+        self._shortcut_panel = None
+        self._shortcut_recorder_view = None
 
         status_bar = NSStatusBar.systemStatusBar()
         self._status_item = status_bar.statusItemWithLength_(
@@ -344,33 +363,10 @@ class MenuBarController(NSObject):
         if self._hotkey_manager:
             self._hotkey_manager.pause()
 
-        ctrl = self
-
-        def local_handler(event):
-            if ctrl._handle_recording_event(event):
-                return None  # consume the recorded shortcut
-            return event
-
-        self._monitor = NSEvent.addLocalMonitorForEventsMatchingMask_handler_(
-            NSEventMaskKeyDown, local_handler)
-
-        def global_handler(event):
-            shortcut_str = event_to_shortcut_str(event)
-            if not shortcut_str:
-                return
-            NSOperationQueue.mainQueue().addOperationWithBlock_(
-                lambda: ctrl._finish_shortcut_recording(shortcut_str))
-
-        self._global_monitor = NSEvent.addGlobalMonitorForEventsMatchingMask_handler_(
-            NSEventMaskKeyDown, global_handler)
-
-    @objc.python_method
-    def _handle_recording_event(self, event) -> bool:
-        shortcut_str = event_to_shortcut_str(event)
-        if not shortcut_str:
-            return False
-        self._finish_shortcut_recording(shortcut_str)
-        return True
+        self._closing_for_shortcut_recorder = True
+        if self._popover and self._popover.isShown():
+            self._popover.performClose_(sender)
+        self._show_shortcut_recorder()
 
     @objc.python_method
     def _finish_shortcut_recording(self, shortcut_str: str) -> None:
@@ -380,7 +376,7 @@ class MenuBarController(NSObject):
             self._cancel_shortcut_recording()
             return
 
-        self._stop_shortcut_recording()
+        self._hide_shortcut_recorder()
         self._recording = False
         self._record_btn.setTitle_("Registra")
 
@@ -398,7 +394,7 @@ class MenuBarController(NSObject):
         if not self._recording:
             return
 
-        self._stop_shortcut_recording()
+        self._hide_shortcut_recorder()
         self._recording = False
         self._record_btn.setTitle_("Registra")
         self._sc_field.setStringValue_(
@@ -408,19 +404,92 @@ class MenuBarController(NSObject):
             self._hotkey_manager.resume()
 
     @objc.python_method
-    def _stop_shortcut_recording(self) -> None:
-        from AppKit import NSEvent
+    def _show_shortcut_recorder(self) -> None:
+        if self._shortcut_panel is None:
+            self._shortcut_panel = self._build_shortcut_panel()
 
-        if self._monitor is not None:
-            NSEvent.removeMonitor_(self._monitor)
-            self._monitor = None
+        self._shortcut_hint.setStringValue_("Premi la nuova scorciatoia")
+        self._shortcut_current.setStringValue_(
+            f"Attuale: {shortcut_to_symbols(self._config.translate_shortcut)}")
 
-        if self._global_monitor is not None:
-            NSEvent.removeMonitor_(self._global_monitor)
-            self._global_monitor = None
+        app = NSApplication.sharedApplication()
+        app.activateIgnoringOtherApps_(True)
+        self._shortcut_panel.makeKeyAndOrderFront_(None)
+        self._shortcut_panel.orderFrontRegardless()
+        self._shortcut_panel.makeFirstResponder_(self._shortcut_recorder_view)
+
+    @objc.python_method
+    def _hide_shortcut_recorder(self) -> None:
+        if self._shortcut_panel is not None:
+            self._shortcut_panel.orderOut_(None)
+
+    @objc.python_method
+    def _build_shortcut_panel(self) -> NSPanel:
+        panel_w = 360
+        panel_h = 140
+
+        screen = NSScreen.mainScreen()
+        screen_rect = screen.visibleFrame() if screen else NSMakeRect(0, 0, 1440, 900)
+        x = screen_rect.origin.x + (screen_rect.size.width - panel_w) / 2
+        y = screen_rect.origin.y + (screen_rect.size.height - panel_h) / 2
+
+        panel = NSPanel.alloc().initWithContentRect_styleMask_backing_defer_(
+            NSMakeRect(x, y, panel_w, panel_h),
+            NSWindowStyleMaskTitled | NSWindowStyleMaskClosable,
+            NSBackingStoreBuffered,
+            False,
+        )
+        panel.setTitle_("Registra scorciatoia")
+        panel.setLevel_(NSFloatingWindowLevel)
+        panel.setHidesOnDeactivate_(False)
+        panel.setDelegate_(self)
+
+        content = NSView.alloc().initWithFrame_(NSMakeRect(0, 0, panel_w, panel_h))
+
+        hint = _label("Premi la nuova scorciatoia", 13.0, bold=True)
+        hint.setFrame_(NSMakeRect(20, 88, panel_w - 40, 20))
+        content.addSubview_(hint)
+        self._shortcut_hint = hint
+
+        sub = _label("Premi Esc per annullare", 12.0)
+        sub.setTextColor_(NSColor.secondaryLabelColor())
+        sub.setFrame_(NSMakeRect(20, 62, panel_w - 40, 18))
+        content.addSubview_(sub)
+
+        current = _label("", 12.0)
+        current.setFrame_(NSMakeRect(20, 40, panel_w - 40, 18))
+        current.setTextColor_(NSColor.secondaryLabelColor())
+        content.addSubview_(current)
+        self._shortcut_current = current
+
+        cancel_btn = NSButton.alloc().initWithFrame_(NSMakeRect(panel_w - 96, 10, 76, 28))
+        cancel_btn.setTitle_("Annulla")
+        cancel_btn.setBezelStyle_(NSBezelStyleRounded)
+        cancel_btn.setTarget_(self)
+        cancel_btn.setAction_("onCancelShortcutRecording:")
+        content.addSubview_(cancel_btn)
+
+        recorder = ShortcutRecorderView.alloc().initWithFrame_(
+            NSMakeRect(20, 10, panel_w - 120, 28))
+        recorder.setup_owner(self)
+        content.addSubview_(recorder)
+        self._shortcut_recorder_view = recorder
+
+        panel.setContentView_(content)
+        return panel
+
+    def onCancelShortcutRecording_(self, sender) -> None:
+        self._cancel_shortcut_recording()
 
     def popoverDidClose_(self, notification) -> None:
+        if self._closing_for_shortcut_recorder:
+            self._closing_for_shortcut_recorder = False
+            return
         self._cancel_shortcut_recording()
+
+    def windowWillClose_(self, notification) -> None:
+        if notification.object() == self._shortcut_panel:
+            self._cancel_shortcut_recording()
 
     def onQuit_(self, sender) -> None:
         NSApplication.sharedApplication().terminate_(None)

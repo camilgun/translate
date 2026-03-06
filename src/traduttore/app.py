@@ -104,6 +104,9 @@ class AppDelegate(NSObject):
         # Step 1: capture selected text (blocks up to 0.5 s)
         selected, old_clipboard = get_selected_text()
         if not selected or not selected.strip() or self._cancelled:
+            if not self._cancelled:
+                NSOperationQueue.mainQueue().addOperationWithBlock_(
+                    lambda: self._show_capture_failure_feedback())
             NSOperationQueue.mainQueue().addOperationWithBlock_(
                 self._cleanup_after_translation)
             return
@@ -164,6 +167,13 @@ class AppDelegate(NSObject):
         self._loading_panel.hide()
         self._translating = False
         self._cancelled = False
+
+    @objc.python_method
+    def _show_capture_failure_feedback(self) -> None:
+        self._translation_popup.show(
+            "Non sono riuscito a leggere il testo selezionato in questa app.\n\n"
+            "Prova a riselezionare il testo e verifica che Traduttore abbia "
+            "i permessi Accessibilità in Impostazioni di Sistema.")
 
     @objc.python_method
     def _cancel_translation(self) -> None:
