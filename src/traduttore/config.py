@@ -28,6 +28,7 @@ class AppConfig:
     selected_tone: str = "Formal"
     custom_tone: str = ""
     auto_translate_on_paste: bool = False
+    auto_detect_lang: bool = False
     model_search_paths: list[str] = field(default_factory=_default_search_paths)
     translate_shortcut: str = "cmd+return"
 
@@ -47,6 +48,7 @@ def load() -> AppConfig:
         selected_tone=d.stringForKey_("selectedTone") or "Formal",
         custom_tone=d.stringForKey_("customTone") or "",
         auto_translate_on_paste=bool(d.boolForKey_("autoTranslateOnPaste")),
+        auto_detect_lang=bool(d.boolForKey_("autoDetectLang")),
         model_search_paths=list(paths) if paths else _default_search_paths(),
         translate_shortcut=d.stringForKey_("translateShortcut") or "cmd+return",
     )
@@ -64,6 +66,7 @@ def save(config: AppConfig) -> None:
     d.setObject_forKey_(config.selected_tone, "selectedTone")
     d.setObject_forKey_(config.custom_tone, "customTone")
     d.setBool_forKey_(config.auto_translate_on_paste, "autoTranslateOnPaste")
+    d.setBool_forKey_(config.auto_detect_lang, "autoDetectLang")
     d.setObject_forKey_(config.model_search_paths, "modelSearchPaths")
     d.setObject_forKey_(config.translate_shortcut, "translateShortcut")
     d.synchronize()
