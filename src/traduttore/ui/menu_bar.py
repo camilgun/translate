@@ -16,7 +16,7 @@ from AppKit import (
     NSStatusBar, NSVariableStatusItemLength,
     NSEventMaskKeyDown,
 )
-from Foundation import NSMakeSize
+from Foundation import NSMakeSize, NSOperationQueue
 
 from traduttore.config import AppConfig, save as save_config
 from traduttore.core.shortcut_utils import shortcut_to_symbols, event_to_shortcut_str
@@ -65,6 +65,7 @@ class MenuBarController(NSObject):
         self._popover = None
         self._recording = False
         self._monitor = None
+        self._global_monitor = None
 
         status_bar = NSStatusBar.systemStatusBar()
         self._status_item = status_bar.statusItemWithLength_(
@@ -99,6 +100,7 @@ class MenuBarController(NSObject):
     def _build_popover(self) -> NSPopover:
         popover = NSPopover.alloc().init()
         popover.setBehavior_(NSPopoverBehaviorTransient)
+        popover.setDelegate_(self)
 
         content = NSView.alloc().initWithFrame_(NSMakeRect(0, 0, _W, _H))
         y = _H - _MARGIN
@@ -334,33 +336,54 @@ class MenuBarController(NSObject):
 
     def onRecord_(self, sender) -> None:
         if self._recording:
+            self._cancel_shortcut_recording()
             return
         self._recording = True
-        self._record_btn.setTitle_("Premi tasti…")
-        self._record_btn.setEnabled_(False)
+        self._record_btn.setTitle_("Annulla")
         self._sc_field.setStringValue_("…")
         if self._hotkey_manager:
             self._hotkey_manager.pause()
 
         ctrl = self
 
-        def handler(event):
-            ctrl._capture_shortcut_(event)
-            return None  # consume event
+        def local_handler(event):
+            if ctrl._handle_recording_event(event):
+                return None  # consume the recorded shortcut
+            return event
 
         self._monitor = NSEvent.addLocalMonitorForEventsMatchingMask_handler_(
-            NSEventMaskKeyDown, handler)
+            NSEventMaskKeyDown, local_handler)
+
+        def global_handler(event):
+            shortcut_str = event_to_shortcut_str(event)
+            if not shortcut_str:
+                return
+            NSOperationQueue.mainQueue().addOperationWithBlock_(
+                lambda: ctrl._finish_shortcut_recording(shortcut_str))
+
+        self._global_monitor = NSEvent.addGlobalMonitorForEventsMatchingMask_handler_(
+            NSEventMaskKeyDown, global_handler)
 
     @objc.python_method
-    def _capture_shortcut_(self, event) -> None:
-        from AppKit import NSEvent
-        NSEvent.removeMonitor_(self._monitor)
-        self._monitor = None
+    def _handle_recording_event(self, event) -> bool:
+        shortcut_str = event_to_shortcut_str(event)
+        if not shortcut_str:
+            return False
+        self._finish_shortcut_recording(shortcut_str)
+        return True
+
+    @objc.python_method
+    def _finish_shortcut_recording(self, shortcut_str: str) -> None:
+        if not self._recording:
+            return
+        if shortcut_str == "escape":
+            self._cancel_shortcut_recording()
+            return
+
+        self._stop_shortcut_recording()
         self._recording = False
         self._record_btn.setTitle_("Registra")
-        self._record_btn.setEnabled_(True)
 
-        shortcut_str = event_to_shortcut_str(event)
         self._sc_field.setStringValue_(shortcut_to_symbols(shortcut_str))
         self._config.translate_shortcut = shortcut_str
 
@@ -369,6 +392,35 @@ class MenuBarController(NSObject):
             self._hotkey_manager.update_shortcut(shortcut_str)
 
         self._save_and_notify()
+
+    @objc.python_method
+    def _cancel_shortcut_recording(self) -> None:
+        if not self._recording:
+            return
+
+        self._stop_shortcut_recording()
+        self._recording = False
+        self._record_btn.setTitle_("Registra")
+        self._sc_field.setStringValue_(
+            shortcut_to_symbols(self._config.translate_shortcut))
+
+        if self._hotkey_manager:
+            self._hotkey_manager.resume()
+
+    @objc.python_method
+    def _stop_shortcut_recording(self) -> None:
+        from AppKit import NSEvent
+
+        if self._monitor is not None:
+            NSEvent.removeMonitor_(self._monitor)
+            self._monitor = None
+
+        if self._global_monitor is not None:
+            NSEvent.removeMonitor_(self._global_monitor)
+            self._global_monitor = None
+
+    def popoverDidClose_(self, notification) -> None:
+        self._cancel_shortcut_recording()
 
     def onQuit_(self, sender) -> None:
         NSApplication.sharedApplication().terminate_(None)
